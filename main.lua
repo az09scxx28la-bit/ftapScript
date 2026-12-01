@@ -1,636 +1,552 @@
 
 --[[
-    OPENAI'S DOOM
-    Version: 1.0
-    Movement Control Center
-    Roblox Luau - Direct Execution
+    OPENAI'S DOOM V3.0
+    Rayfield Gen2 Edition
+    Movement / Recovery / Protection
 ]]
 
+--==================================================
+-- SERVICES
+--==================================================
+
 local Players = game:GetService("Players")
-local UIS = game:GetService("UserInputService")
-local TweenService = game:GetService("TweenService")
+local RunService = game:GetService("RunService")
+local Workspace = game:GetService("Workspace")
 
 local Player = Players.LocalPlayer
-local PlayerGui = Player:WaitForChild("PlayerGui")
 
-local GUI_NAME = "OpenaisDOOM_GUI"
+--==================================================
+-- CLEANUP PREVIOUS EXECUTION
+--==================================================
+
+local Environment = _G
+
+pcall(function()
+    if type(getgenv) == "function" then
+        local env = getgenv()
+        if type(env) == "table" then
+            Environment = env
+        end
+    end
+end)
+
+if type(Environment.__DOOM_CLEANUP) == "function" then
+    pcall(Environment.__DOOM_CLEANUP)
+end
+
+--==================================================
+-- LOAD OFFICIAL RAYFIELD GEN2
+--==================================================
+
+local loadSuccess, Rayfield = pcall(function()
+    return loadstring(
+        game:HttpGet("https://sirius.menu/gen2")
+    )()
+end)
+
+if not loadSuccess or not Rayfield then
+    warn("[DOOM] Rayfield failed to load:", Rayfield)
+    return
+end
+
+--==================================================
+-- INITIAL CHARACTER / DEFAULTS
+--==================================================
+
+local Character = Player.Character or Player.CharacterAdded:Wait()
+local Humanoid = Character:WaitForChild("Humanoid", 10)
+
+if not Humanoid then
+    warn("[DOOM] Could not find character Humanoid.")
+    return
+end
+
+local DEFAULT_WALK = Humanoid.WalkSpeed
+local DEFAULT_JUMP = Humanoid.JumpPower
+local DEFAULT_USE_JUMP_POWER = Humanoid.UseJumpPower
+local DEFAULT_JUMP_HEIGHT = Humanoid.JumpHeight
+local DEFAULT_GRAVITY = Workspace.Gravity
 
 --==================================================
 -- CONFIGURATION
 --==================================================
 
-local MIN_VALUE = 1
-local MAX_VALUE = 1000
+local WALK_SPEED = math.clamp(
+    math.floor(DEFAULT_WALK + 0.5), 1, 1000
+)
 
-local WALK_DEFAULT = 16
-local JUMP_DEFAULT = 50
+local JUMP_POWER = math.clamp(
+    math.floor(DEFAULT_JUMP + 0.5), 1, 1000
+)
 
-local COLORS = {
-    Background = Color3.fromRGB(13, 15, 23),
-    Header = Color3.fromRGB(22, 25, 38),
-    Card = Color3.fromRGB(25, 29, 43),
-    Track = Color3.fromRGB(42, 47, 64),
-    Red = Color3.fromRGB(255, 65, 85),
-    Blue = Color3.fromRGB(75, 150, 255),
-    White = Color3.fromRGB(240, 243, 250),
-    Muted = Color3.fromRGB(135, 145, 165),
-    Green = Color3.fromRGB(80, 220, 155),
-}
+local GRAVITY = math.clamp(
+    math.floor(DEFAULT_GRAVITY + 0.5), 1, 1000
+)
 
---==================================================
--- GUI CLEANUP
---==================================================
+local ANTI_LAUNCH = true
 
-local function removeOldGUI(parent)
-    local old = parent:FindFirstChild(GUI_NAME)
-    if old then
-        old:Destroy()
-    end
-end
+local LAUNCH_THRESHOLD = 1.35
+local MIN_LAUNCH_THRESHOLD = 85
+local DOWNWARD_VELOCITY = -65
 
-removeOldGUI(PlayerGui)
-
-local GUIParent = PlayerGui
-
-if typeof(gethui) == "function" then
-    local success, hidden = pcall(gethui)
-    if success and hidden then
-        GUIParent = hidden
-        removeOldGUI(GUIParent)
-    end
-end
+local Running = true
+local Connections = {}
 
 --==================================================
--- INSTANCE CREATION
+-- CHARACTER HELPERS
 --==================================================
 
-local function Create(class, properties, parent)
-    local object = Instance.new(class)
-
-    for property, value in pairs(properties or {}) do
-        object[property] = value
-    end
-
-    object.Parent = parent
-    return object
+local function GetCharacter()
+    return Player.Character
 end
-
-local function Corner(parent, radius)
-    return Create("UICorner", {
-        CornerRadius = UDim.new(0, radius)
-    }, parent)
-end
-
-local function Stroke(parent, color, thickness, transparency)
-    return Create("UIStroke", {
-        Color = color,
-        Thickness = thickness or 1,
-        Transparency = transparency or 0
-    }, parent)
-end
-
-local function Label(parent, text, position, size, textSize, color, font)
-    return Create("TextLabel", {
-        BackgroundTransparency = 1,
-        Position = position,
-        Size = size,
-        Text = text,
-        TextColor3 = color or COLORS.White,
-        TextSize = textSize or 14,
-        Font = font or Enum.Font.Gotham,
-        TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Center
-    }, parent)
-end
-
---==================================================
--- CHARACTER CONTROL
---==================================================
 
 local function GetHumanoid()
-    local character = Player.Character
-    if not character then return nil end
-
-    return character:FindFirstChildOfClass("Humanoid")
+    local character = GetCharacter()
+    return character and character:FindFirstChildOfClass("Humanoid")
 end
 
-local currentWalk = WALK_DEFAULT
-local currentJump = JUMP_DEFAULT
+local function GetRoot()
+    local character = GetCharacter()
+    return character and character:FindFirstChild("HumanoidRootPart")
+end
 
-local function ApplyWalk(value)
+--==================================================
+-- APPLY SETTINGS
+--==================================================
+
+local function ApplyWalkSpeed()
     local humanoid = GetHumanoid()
     if not humanoid then return end
 
     pcall(function()
-        humanoid.WalkSpeed = value
+        humanoid.WalkSpeed = WALK_SPEED
     end)
 end
 
-local function ApplyJump(value)
+local function ApplyJumpPower()
     local humanoid = GetHumanoid()
     if not humanoid then return end
 
     pcall(function()
         humanoid.UseJumpPower = true
-        humanoid.JumpPower = value
+        humanoid.JumpPower = JUMP_POWER
+    end)
+end
+
+local function ApplyGravity()
+    pcall(function()
+        Workspace.Gravity = GRAVITY
     end)
 end
 
 --==================================================
--- SCREEN GUI
+-- CREATE RAYFIELD WINDOW
 --==================================================
 
-local ScreenGui = Create("ScreenGui", {
-    Name = GUI_NAME,
-    ResetOnSpawn = false,
-    IgnoreGuiInset = true,
-    ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-    DisplayOrder = 999
-}, GUIParent)
+local Window = Rayfield:CreateWindow({
+    name = "OPENAI'S DOOM",
+    subtitle = "Advanced Movement Control Center",
+    theme = "ember",
+    sidebarLayout = true,
+    showName = "DOOM",
+})
 
 --==================================================
--- MAIN WINDOW
+-- TABS
 --==================================================
 
-local Main = Create("Frame", {
-    Name = "MainWindow",
-    Size = UDim2.fromOffset(500, 386),
-    Position = UDim2.new(0.5, -250, 0.5, -193),
-    BackgroundColor3 = COLORS.Background,
-    BorderSizePixel = 0,
-    Active = true
-}, ScreenGui)
+local Movement = Window:CreateTab({
+    name = "Movement",
+})
 
-Corner(Main, 14)
-Stroke(Main, Color3.fromRGB(75, 83, 112), 1.2, 0.15)
+local Recovery = Window:CreateTab({
+    name = "Recovery",
+})
 
-local MainScale = Create("UIScale", {
-    Scale = 0.96
-}, Main)
+local Protection = Window:CreateTab({
+    name = "Protection",
+})
 
-TweenService:Create(
-    MainScale,
-    TweenInfo.new(0.22, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
-    {Scale = 1}
-):Play()
+local Settings = Window:CreateTab({
+    name = "Settings",
+})
 
 --==================================================
--- HEADER
+-- MOVEMENT SLIDERS
 --==================================================
 
-local Header = Create("Frame", {
-    Name = "Header",
-    Size = UDim2.new(1, 0, 0, 76),
-    BackgroundColor3 = COLORS.Header,
-    BorderSizePixel = 0,
-    Active = true
-}, Main)
+Movement:CreateSection({
+    name = "Character Movement",
+})
 
-Corner(Header, 14)
+local WalkSlider = Movement:CreateSlider({
+    name = "WalkSpeed",
+    description = "Character movement speed",
+    range = {1, 1000},
+    increment = 1,
+    value = WALK_SPEED,
+    suffix = " studs/s",
 
-Create("Frame", {
-    Size = UDim2.new(1, -28, 0, 3),
-    Position = UDim2.fromOffset(14, 0),
-    BackgroundColor3 = COLORS.Red,
-    BorderSizePixel = 0
-}, Header)
+    callback = function(value)
+        WALK_SPEED = value
+        ApplyWalkSpeed()
+    end,
+})
 
-local Accent = Create("Frame", {
-    Size = UDim2.new(0, 4, 0, 37),
-    Position = UDim2.fromOffset(15, 20),
-    BackgroundColor3 = COLORS.Red,
-    BorderSizePixel = 0
-}, Header)
+local JumpSlider = Movement:CreateSlider({
+    name = "JumpPower",
+    description = "Character jumping strength",
+    range = {1, 1000},
+    increment = 1,
+    value = JUMP_POWER,
+    suffix = " power",
 
-Corner(Accent, 3)
+    callback = function(value)
+        JUMP_POWER = value
+        ApplyJumpPower()
+    end,
+})
 
-Label(
-    Header,
-    "OPENAI'S DOOM",
-    UDim2.fromOffset(27, 10),
-    UDim2.fromOffset(290, 30),
-    22,
-    COLORS.White,
-    Enum.Font.GothamBlack
-)
+Movement:CreateSection({
+    name = "World Physics",
+})
 
-Label(
-    Header,
-    "MOVEMENT CONTROL CENTER  /  V1.0",
-    UDim2.fromOffset(28, 41),
-    UDim2.fromOffset(290, 19),
-    10,
-    COLORS.Muted,
-    Enum.Font.GothamMedium
-)
+local GravitySlider = Movement:CreateSlider({
+    name = "Gravity",
+    description = "Local Workspace gravity",
+    range = {1, 1000},
+    increment = 1,
+    value = GRAVITY,
+    suffix = " studs/s²",
 
-local Minimize = Create("TextButton", {
-    Size = UDim2.fromOffset(27, 27),
-    Position = UDim2.new(1, -67, 0, 17),
-    BackgroundColor3 = COLORS.Track,
-    Text = "—",
-    TextSize = 16,
-    TextColor3 = COLORS.White,
-    Font = Enum.Font.GothamBold,
-    AutoButtonColor = false
-}, Header)
-
-Corner(Minimize, 7)
-
-local Close = Create("TextButton", {
-    Size = UDim2.fromOffset(27, 27),
-    Position = UDim2.new(1, -34, 0, 17),
-    BackgroundColor3 = Color3.fromRGB(100, 37, 49),
-    Text = "×",
-    TextSize = 19,
-    TextColor3 = COLORS.White,
-    Font = Enum.Font.GothamBold,
-    AutoButtonColor = false
-}, Header)
-
-Corner(Close, 7)
-
-Close.MouseEnter:Connect(function()
-    Close.BackgroundColor3 = COLORS.Red
-end)
-
-Close.MouseLeave:Connect(function()
-    Close.BackgroundColor3 = Color3.fromRGB(100, 37, 49)
-end)
+    callback = function(value)
+        GRAVITY = value
+        ApplyGravity()
+    end,
+})
 
 --==================================================
--- BODY
+-- RESET TO GROUND
 --==================================================
 
-local Body = Create("Frame", {
-    Name = "Body",
-    Position = UDim2.fromOffset(18, 86),
-    Size = UDim2.new(1, -36, 0, 288),
-    BackgroundTransparency = 1
-}, Main)
+local function FindNearestSpawn()
 
---==================================================
--- SLIDER SYSTEM
---==================================================
+    local root = GetRoot()
+    if not root then return nil end
 
-local activeSlider = nil
-local sliders = {}
+    local compatible = {}
+    local available = {}
 
-local function ClampValue(value)
-    return math.clamp(
-        math.floor(value + 0.5),
-        MIN_VALUE,
-        MAX_VALUE
-    )
-end
+    for _, object in ipairs(Workspace:GetDescendants()) do
 
-local function CreateSlider(title, description, y, initialValue, accent, callback)
+        if object:IsA("SpawnLocation") and object.Enabled then
 
-    local Card = Create("Frame", {
-        Position = UDim2.fromOffset(0, y),
-        Size = UDim2.new(1, 0, 0, 104),
-        BackgroundColor3 = COLORS.Card,
-        BorderSizePixel = 0
-    }, Body)
+            table.insert(available, object)
 
-    Corner(Card, 11)
-    Stroke(Card, Color3.fromRGB(59, 66, 88), 1, 0.35)
-
-    Label(
-        Card,
-        title,
-        UDim2.fromOffset(16, 8),
-        UDim2.fromOffset(270, 24),
-        15,
-        COLORS.White,
-        Enum.Font.GothamBold
-    )
-
-    Label(
-        Card,
-        description,
-        UDim2.fromOffset(16, 32),
-        UDim2.fromOffset(310, 19),
-        10,
-        COLORS.Muted,
-        Enum.Font.Gotham
-    )
-
-    local ValueBox = Create("Frame", {
-        Position = UDim2.new(1, -97, 0, 10),
-        Size = UDim2.fromOffset(80, 30),
-        BackgroundColor3 = COLORS.Background,
-        BorderSizePixel = 0
-    }, Card)
-
-    Corner(ValueBox, 7)
-    Stroke(ValueBox, accent, 1, 0.4)
-
-    local ValueText = Create("TextLabel", {
-        Size = UDim2.fromScale(1, 1),
-        BackgroundTransparency = 1,
-        Text = tostring(initialValue),
-        TextColor3 = accent,
-        TextSize = 15,
-        Font = Enum.Font.GothamBold
-    }, ValueBox)
-
-    local Track = Create("Frame", {
-        Position = UDim2.fromOffset(17, 72),
-        Size = UDim2.new(1, -34, 0, 8),
-        BackgroundColor3 = COLORS.Track,
-        BorderSizePixel = 0,
-        Active = true
-    }, Card)
-
-    Corner(Track, 5)
-
-    local Fill = Create("Frame", {
-        Size = UDim2.new(0, 0, 1, 0),
-        BackgroundColor3 = accent,
-        BorderSizePixel = 0
-    }, Track)
-
-    Corner(Fill, 5)
-
-    local Knob = Create("Frame", {
-        Size = UDim2.fromOffset(18, 18),
-        Position = UDim2.new(0, 0, 0.5, 0),
-        AnchorPoint = Vector2.new(0.5, 0.5),
-        BackgroundColor3 = COLORS.White,
-        BorderSizePixel = 0,
-        ZIndex = 3,
-        Active = true
-    }, Track)
-
-    Corner(Knob, 20)
-    Stroke(Knob, accent, 2, 0)
-
-    local State = {
-        Value = initialValue,
-        Track = Track,
-        Fill = Fill,
-        Knob = Knob,
-        ValueText = ValueText,
-        Callback = callback
-    }
-
-    local function SetValue(value, apply)
-
-        value = ClampValue(value)
-        State.Value = value
-
-        local percentage = (value - MIN_VALUE) / (MAX_VALUE - MIN_VALUE)
-
-        ValueText.Text = tostring(value)
-        Fill.Size = UDim2.new(percentage, 0, 1, 0)
-        Knob.Position = UDim2.new(percentage, 0, 0.5, 0)
-
-        if apply then
-            callback(value)
+            if object.Neutral or object.TeamColor == Player.TeamColor then
+                table.insert(compatible, object)
+            end
         end
     end
 
-    local function UpdateFromPosition(x)
+    local candidates =
+        #compatible > 0 and compatible or available
 
-        local percentage = math.clamp(
-            (x - Track.AbsolutePosition.X) / Track.AbsoluteSize.X,
+    local nearest
+    local nearestDistance = math.huge
+
+    for _, spawn in ipairs(candidates) do
+
+        local distance = (spawn.Position - root.Position).Magnitude
+
+        if distance < nearestDistance then
+            nearest = spawn
+            nearestDistance = distance
+        end
+    end
+
+    return nearest
+end
+
+local function ResetToGround()
+
+    local character = GetCharacter()
+    local humanoid = GetHumanoid()
+    local root = GetRoot()
+
+    if not character or not humanoid or not root then
+        return false
+    end
+
+    local spawn = FindNearestSpawn()
+
+    if not spawn then
+        Window:Notify({
+            title = "DOOM Recovery",
+            content = "No eligible SpawnLocation was found.",
+        })
+        return false
+    end
+
+    local destination =
+        spawn.CFrame * CFrame.new(
             0,
-            1
+            spawn.Size.Y / 2 + 4,
+            0
         )
 
-        local value = MIN_VALUE + percentage * (MAX_VALUE - MIN_VALUE)
+    local success, err = pcall(function()
 
-        SetValue(value, true)
+        humanoid.Sit = false
+        humanoid.PlatformStand = false
+
+        character:PivotTo(destination)
+
+        root.AssemblyLinearVelocity = Vector3.zero
+        root.AssemblyAngularVelocity = Vector3.zero
+
+        humanoid:ChangeState(
+            Enum.HumanoidStateType.GettingUp
+        )
+    end)
+
+    if not success then
+        warn("[DOOM] Recovery error:", err)
+        return false
     end
 
-    local function BeginDrag(input)
+    Window:Notify({
+        title = "Recovery Complete",
+        content = "Returned to " .. spawn.Name,
+    })
 
-        if input.UserInputType == Enum.UserInputType.MouseButton1
-        or input.UserInputType == Enum.UserInputType.Touch then
+    return true
+end
 
-            activeSlider = {
-                State = State,
-                Update = UpdateFromPosition
-            }
+Recovery:CreateSection({
+    name = "Spawn Recovery",
+})
 
-            UpdateFromPosition(input.Position.X)
-        end
-    end
+Recovery:CreateButton({
+    name = "RESET TO GROUND",
+    description = "Find and teleport to the nearest eligible SpawnLocation",
 
-    Track.InputBegan:Connect(BeginDrag)
-    Knob.InputBegan:Connect(BeginDrag)
+    callback = function()
+        ResetToGround()
+    end,
+})
 
-    SetValue(initialValue, false)
+--==================================================
+-- ANTI-LAUNCH
+--==================================================
 
-    State.SetValue = SetValue
+Protection:CreateSection({
+    name = "Launch Protection",
+})
 
-    table.insert(sliders, State)
+Protection:CreateToggle({
+    name = "Anti-Launch Guard",
+    description = "Counters unusually strong upward velocity on your character",
+    value = true,
 
-    return State
+    callback = function(value)
+        ANTI_LAUNCH = value
+    end,
+})
+
+--==================================================
+-- RESET ALL SETTINGS
+--==================================================
+
+Settings:CreateSection({
+    name = "Default Configuration",
+})
+
+Settings:CreateButton({
+    name = "Restore Default Values",
+    description = "Restore the original movement and gravity settings",
+
+    callback = function()
+
+        WalkSlider:Set(DEFAULT_WALK)
+        JumpSlider:Set(DEFAULT_JUMP)
+
+        GravitySlider:Set(
+            math.clamp(
+                math.floor(DEFAULT_GRAVITY + 0.5),
+                1,
+                1000
+            )
+        )
+
+        Window:Notify({
+            title = "DOOM Settings",
+            content = "Default values restored.",
+        })
+    end,
+})
+
+Settings:CreateSection({
+    name = "System",
+})
+
+--==================================================
+-- CONNECTION MANAGEMENT
+--==================================================
+
+local function Track(connection)
+    table.insert(Connections, connection)
+    return connection
 end
 
 --==================================================
--- WALK SPEED SLIDER
+-- CHARACTER RESPAWN
 --==================================================
 
-Label(
-    Body,
-    "MOVEMENT PARAMETERS",
-    UDim2.fromOffset(3, -1),
-    UDim2.fromOffset(280, 19),
-    10,
-    COLORS.Muted,
-    Enum.Font.GothamBold
-)
-
-local WalkSlider = CreateSlider(
-    "WalkSpeed",
-    "Adjust your character's movement speed",
-    24,
-    currentWalk,
-    COLORS.Red,
-    function(value)
-        currentWalk = value
-        ApplyWalk(value)
-    end
-)
-
---==================================================
--- JUMP POWER SLIDER
---==================================================
-
-local JumpSlider = CreateSlider(
-    "JumpPower",
-    "Adjust your character's jumping strength",
-    140,
-    currentJump,
-    COLORS.Blue,
-    function(value)
-        currentJump = value
-        ApplyJump(value)
-    end
-)
-
---==================================================
--- FOOTER
---==================================================
-
-local Footer = Create("Frame", {
-    Position = UDim2.fromOffset(0, 258),
-    Size = UDim2.new(1, 0, 0, 34),
-    BackgroundTransparency = 1
-}, Body)
-
-Label(
-    Footer,
-    "●  LOCAL CHARACTER  /  LIVE APPLY",
-    UDim2.fromOffset(2, 0),
-    UDim2.fromOffset(280, 28),
-    9,
-    COLORS.Green,
-    Enum.Font.GothamBold
-)
-
-local ResetButton = Create("TextButton", {
-    Size = UDim2.fromOffset(96, 29),
-    Position = UDim2.new(1, -96, 0, 0),
-    BackgroundColor3 = Color3.fromRGB(52, 58, 77),
-    Text = "↻  RESET",
-    TextColor3 = COLORS.White,
-    TextSize = 10,
-    Font = Enum.Font.GothamBold,
-    AutoButtonColor = false
-}, Footer)
-
-Corner(ResetButton, 7)
-
-ResetButton.MouseEnter:Connect(function()
-    ResetButton.BackgroundColor3 = Color3.fromRGB(72, 80, 107)
-end)
-
-ResetButton.MouseLeave:Connect(function()
-    ResetButton.BackgroundColor3 = Color3.fromRGB(52, 58, 77)
-end)
-
-ResetButton.MouseButton1Click:Connect(function()
-    WalkSlider.SetValue(WALK_DEFAULT, true)
-    JumpSlider.SetValue(JUMP_DEFAULT, true)
-end)
-
---==================================================
--- SLIDER INPUT HANDLING
---==================================================
-
-UIS.InputChanged:Connect(function(input)
-
-    if activeSlider then
-
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch then
-
-            activeSlider.Update(input.Position.X)
-        end
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-
-        activeSlider = nil
-    end
-end)
-
---==================================================
--- WINDOW DRAGGING
---==================================================
-
-local draggingWindow = false
-local dragStart
-local startPosition
-
-Header.InputBegan:Connect(function(input)
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-
-        draggingWindow = true
-        dragStart = input.Position
-        startPosition = Main.Position
-    end
-end)
-
-UIS.InputChanged:Connect(function(input)
-
-    if draggingWindow then
-
-        if input.UserInputType == Enum.UserInputType.MouseMovement
-        or input.UserInputType == Enum.UserInputType.Touch then
-
-            local delta = input.Position - dragStart
-
-            Main.Position = UDim2.new(
-                startPosition.X.Scale,
-                startPosition.X.Offset + delta.X,
-                startPosition.Y.Scale,
-                startPosition.Y.Offset + delta.Y
-            )
-        end
-    end
-end)
-
-UIS.InputEnded:Connect(function(input)
-
-    if input.UserInputType == Enum.UserInputType.MouseButton1
-    or input.UserInputType == Enum.UserInputType.Touch then
-
-        draggingWindow = false
-    end
-end)
-
---==================================================
--- MINIMIZE / CLOSE
---==================================================
-
-local minimized = false
-
-Minimize.MouseButton1Click:Connect(function()
-
-    minimized = not minimized
-
-    Body.Visible = not minimized
-
-    Main.Size = minimized
-        and UDim2.fromOffset(500, 76)
-        or UDim2.fromOffset(500, 386)
-
-    Minimize.Text = minimized and "+" or "—"
-end)
-
-Close.MouseButton1Click:Connect(function()
-    ScreenGui:Destroy()
-end)
-
---==================================================
--- RESPAWN HANDLING
---==================================================
-
-Player.CharacterAdded:Connect(function()
+Track(Player.CharacterAdded:Connect(function()
 
     task.wait(0.5)
 
-    ApplyWalk(currentWalk)
-    ApplyJump(currentJump)
-end)
+    if not Running then return end
+
+    ApplyWalkSpeed()
+    ApplyJumpPower()
+    ApplyGravity()
+
+    Window:Notify({
+        title = "DOOM",
+        content = "Character settings reapplied.",
+    })
+end))
 
 --==================================================
--- INITIAL APPLICATION
+-- PHYSICS MONITOR
 --==================================================
 
-ApplyWalk(currentWalk)
-ApplyJump(currentJump)
+local gravityTimer = 0
 
-print("[Openai's DOOM] Successfully loaded!")
-print("[Openai's DOOM] WalkSpeed and JumpPower controls ready.")
+Track(RunService.Heartbeat:Connect(function(dt)
+
+    if not Running then return end
+
+    local humanoid = GetHumanoid()
+    local root = GetRoot()
+
+    if humanoid and humanoid.Health > 0 then
+
+        -- Maintain local WalkSpeed.
+
+        if math.abs(humanoid.WalkSpeed - WALK_SPEED) > 0.05 then
+            ApplyWalkSpeed()
+        end
+
+        -- Maintain JumpPower.
+
+        if not humanoid.UseJumpPower
+        or math.abs(humanoid.JumpPower - JUMP_POWER) > 0.05 then
+            ApplyJumpPower()
+        end
+
+        -- Anti-launch guard.
+
+        if ANTI_LAUNCH and root then
+
+            local velocity = root.AssemblyLinearVelocity
+
+            local threshold = math.max(
+                MIN_LAUNCH_THRESHOLD,
+                JUMP_POWER * LAUNCH_THRESHOLD
+            )
+
+            if velocity.Y > threshold then
+
+                pcall(function()
+
+                    root.AssemblyLinearVelocity = Vector3.new(
+                        velocity.X,
+                        DOWNWARD_VELOCITY,
+                        velocity.Z
+                    )
+                end)
+            end
+        end
+    end
+
+    -- Gravity maintenance, checked every half second.
+
+    gravityTimer = gravityTimer + dt
+
+    if gravityTimer >= 0.5 then
+
+        gravityTimer = 0
+
+        if math.abs(Workspace.Gravity - GRAVITY) > 0.05 then
+            ApplyGravity()
+        end
+    end
+end))
+
+--==================================================
+-- UNLOAD / CLEANUP
+--==================================================
+
+local function Cleanup()
+
+    if not Running then return end
+
+    Running = false
+
+    for _, connection in ipairs(Connections) do
+        pcall(function()
+            connection:Disconnect()
+        end)
+    end
+
+    local humanoid = GetHumanoid()
+
+    if humanoid then
+
+        pcall(function()
+
+            humanoid.WalkSpeed = DEFAULT_WALK
+            humanoid.UseJumpPower = DEFAULT_USE_JUMP_POWER
+            humanoid.JumpPower = DEFAULT_JUMP
+            humanoid.JumpHeight = DEFAULT_JUMP_HEIGHT
+
+        end)
+    end
+
+    pcall(function()
+        Workspace.Gravity = DEFAULT_GRAVITY
+    end)
+
+    Environment.__DOOM_CLEANUP = nil
+
+    pcall(function()
+        Window:Unload()
+    end)
+end
+
+Environment.__DOOM_CLEANUP = Cleanup
+
+Settings:CreateButton({
+    name = "Unload Openai's DOOM",
+    description = "Disconnect monitoring and restore original settings",
+
+    callback = Cleanup,
+})
+
+--==================================================
+-- INITIALIZE
+--==================================================
+
+ApplyWalkSpeed()
+ApplyJumpPower()
+ApplyGravity()
+
+Window:Notify({
+    title = "OPENAI'S DOOM V3.0",
+    content = "Rayfield interface initialized successfully.",
+})
+
+print("[OPENAI'S DOOM] V3.0 initialized.")
