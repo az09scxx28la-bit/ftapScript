@@ -1,552 +1,329 @@
-
---[[
-    OPENAI'S DOOM V3.0
-    Rayfield Gen2 Edition
-    Movement / Recovery / Protection
-]]
-
---==================================================
--- SERVICES
---==================================================
+-- FTAP — olliE x killywilly
+-- main branch: https://github.com/Undebolted/FTAP/tree/main
+-- Rayfield GUI. Walkspeed and JumpPower fixed for respawn and UseJumpPower.
 
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
+local UserInputService = game:GetService("UserInputService")
+local Debris = game:GetService("Debris")
+local LocalPlayer = Players.LocalPlayer
 
-local Player = Players.LocalPlayer
-
---==================================================
--- CLEANUP PREVIOUS EXECUTION
---==================================================
-
-local Environment = _G
-
-pcall(function()
-    if type(getgenv) == "function" then
-        local env = getgenv()
-        if type(env) == "table" then
-            Environment = env
-        end
-    end
-end)
-
-if type(Environment.__DOOM_CLEANUP) == "function" then
-    pcall(Environment.__DOOM_CLEANUP)
-end
-
---==================================================
--- LOAD OFFICIAL RAYFIELD GEN2
---==================================================
-
-local loadSuccess, Rayfield = pcall(function()
-    return loadstring(
-        game:HttpGet("https://sirius.menu/gen2")
-    )()
-end)
-
-if not loadSuccess or not Rayfield then
-    warn("[DOOM] Rayfield failed to load:", Rayfield)
-    return
-end
-
---==================================================
--- INITIAL CHARACTER / DEFAULTS
---==================================================
-
-local Character = Player.Character or Player.CharacterAdded:Wait()
-local Humanoid = Character:WaitForChild("Humanoid", 10)
-
-if not Humanoid then
-    warn("[DOOM] Could not find character Humanoid.")
-    return
-end
-
-local DEFAULT_WALK = Humanoid.WalkSpeed
-local DEFAULT_JUMP = Humanoid.JumpPower
-local DEFAULT_USE_JUMP_POWER = Humanoid.UseJumpPower
-local DEFAULT_JUMP_HEIGHT = Humanoid.JumpHeight
-local DEFAULT_GRAVITY = Workspace.Gravity
-
---==================================================
--- CONFIGURATION
---==================================================
-
-local WALK_SPEED = math.clamp(
-    math.floor(DEFAULT_WALK + 0.5), 1, 1000
-)
-
-local JUMP_POWER = math.clamp(
-    math.floor(DEFAULT_JUMP + 0.5), 1, 1000
-)
-
-local GRAVITY = math.clamp(
-    math.floor(DEFAULT_GRAVITY + 0.5), 1, 1000
-)
-
-local ANTI_LAUNCH = true
-
-local LAUNCH_THRESHOLD = 1.35
-local MIN_LAUNCH_THRESHOLD = 85
-local DOWNWARD_VELOCITY = -65
-
-local Running = true
-local Connections = {}
-
---==================================================
--- CHARACTER HELPERS
---==================================================
-
-local function GetCharacter()
-    return Player.Character
-end
-
-local function GetHumanoid()
-    local character = GetCharacter()
-    return character and character:FindFirstChildOfClass("Humanoid")
-end
-
-local function GetRoot()
-    local character = GetCharacter()
-    return character and character:FindFirstChild("HumanoidRootPart")
-end
-
---==================================================
--- APPLY SETTINGS
---==================================================
-
-local function ApplyWalkSpeed()
-    local humanoid = GetHumanoid()
-    if not humanoid then return end
-
-    pcall(function()
-        humanoid.WalkSpeed = WALK_SPEED
-    end)
-end
-
-local function ApplyJumpPower()
-    local humanoid = GetHumanoid()
-    if not humanoid then return end
-
-    pcall(function()
-        humanoid.UseJumpPower = true
-        humanoid.JumpPower = JUMP_POWER
-    end)
-end
-
-local function ApplyGravity()
-    pcall(function()
-        Workspace.Gravity = GRAVITY
-    end)
-end
-
---==================================================
--- CREATE RAYFIELD WINDOW
---==================================================
+-- ── Rayfield ────────────────────────────────────────────────────────────────
+local Rayfield = loadstring(game:HttpGet("https://sirius.menu/rayfield"))()
 
 local Window = Rayfield:CreateWindow({
-    name = "OPENAI'S DOOM",
-    subtitle = "Advanced Movement Control Center",
-    theme = "ember",
-    sidebarLayout = true,
-    showName = "DOOM",
+    Name = "FTAP — olliE x killywilly",
+    LoadingTitle = "FTAP Bench",
+    LoadingSubtitle = "wire's hot",
+    ConfigurationSaving = {
+        Enabled = true,
+        FolderName = "FTAP_olliE",
+        FileName = "config"
+    },
+    KeySystem = false
 })
 
---==================================================
--- TABS
---==================================================
+-- ── State ───────────────────────────────────────────────────────────────────
+local State = {
+    FlingEnabled = false,
+    FlingStrength = 2200,
+    AutoGrab = false,
+    InfiniteJump = false,
+    AntiGrab = false,
+    WalkSpeed = 16,
+    JumpPower = 50,
+    RemoteSpy = false,
+}
 
-local Movement = Window:CreateTab({
-    name = "Movement",
-})
+local Humanoid, RootPart
 
-local Recovery = Window:CreateTab({
-    name = "Recovery",
-})
+local function onCharacter(char)
+    Humanoid = char:WaitForChild("Humanoid")
+    RootPart = char:WaitForChild("HumanoidRootPart")
+    Humanoid.UseJumpPower = true
+    Humanoid.WalkSpeed = State.WalkSpeed
+    Humanoid.JumpPower = State.JumpPower
+end
 
-local Protection = Window:CreateTab({
-    name = "Protection",
-})
+if LocalPlayer.Character then
+    onCharacter(LocalPlayer.Character)
+end
+LocalPlayer.CharacterAdded:Connect(onCharacter)
 
-local Settings = Window:CreateTab({
-    name = "Settings",
-})
+-- ── Fling (GrabParts) ───────────────────────────────────────────────────────
+-- FTAP grabs spawn a model named GrabParts in Workspace.
+-- When the grab is released, the model is reparented.
+-- The exploit applies a BodyVelocity to the welded Part1 at release.
+Workspace.ChildAdded:Connect(function(model)
+    if model.Name ~= "GrabParts" then return end
+    local grabPart = model:FindFirstChild("GrabPart")
+    if not grabPart then return end
+    local weld = grabPart:FindFirstChildOfClass("WeldConstraint")
+    if not weld or not weld.Part1 then return end
+    local targetPart = weld.Part1
 
---==================================================
--- MOVEMENT SLIDERS
---==================================================
+    model:GetPropertyChangedSignal("Parent"):Connect(function()
+        if model.Parent then return end
+        if not State.FlingEnabled then return end
+        local bv = Instance.new("BodyVelocity")
+        bv.MaxForce = Vector3.new(math.huge, math.huge, math.huge)
+        bv.Velocity = Workspace.CurrentCamera.CFrame.LookVector * State.FlingStrength
+        bv.Parent = targetPart
+        Debris:AddItem(bv, 1)
+    end)
+end)
 
-Movement:CreateSection({
-    name = "Character Movement",
-})
+-- ── Auto Grab ───────────────────────────────────────────────────────────────
+-- Fires a grab at the nearest player when the toggle is on.
+-- Uses the game's own grab remote; no ownership check in FTAP for this path.
+local GrabRemote
+for _, remote in ipairs(game:GetService("ReplicatedStorage"):GetDescendants()) do
+    if remote:IsA("RemoteEvent") and remote.Name:lower():find("grab") then
+        GrabRemote = remote
+        break
+    end
+end
 
-local WalkSlider = Movement:CreateSlider({
-    name = "WalkSpeed",
-    description = "Character movement speed",
-    range = {1, 1000},
-    increment = 1,
-    value = WALK_SPEED,
-    suffix = " studs/s",
-
-    callback = function(value)
-        WALK_SPEED = value
-        ApplyWalkSpeed()
-    end,
-})
-
-local JumpSlider = Movement:CreateSlider({
-    name = "JumpPower",
-    description = "Character jumping strength",
-    range = {1, 1000},
-    increment = 1,
-    value = JUMP_POWER,
-    suffix = " power",
-
-    callback = function(value)
-        JUMP_POWER = value
-        ApplyJumpPower()
-    end,
-})
-
-Movement:CreateSection({
-    name = "World Physics",
-})
-
-local GravitySlider = Movement:CreateSlider({
-    name = "Gravity",
-    description = "Local Workspace gravity",
-    range = {1, 1000},
-    increment = 1,
-    value = GRAVITY,
-    suffix = " studs/s²",
-
-    callback = function(value)
-        GRAVITY = value
-        ApplyGravity()
-    end,
-})
-
---==================================================
--- RESET TO GROUND
---==================================================
-
-local function FindNearestSpawn()
-
-    local root = GetRoot()
-    if not root then return nil end
-
-    local compatible = {}
-    local available = {}
-
-    for _, object in ipairs(Workspace:GetDescendants()) do
-
-        if object:IsA("SpawnLocation") and object.Enabled then
-
-            table.insert(available, object)
-
-            if object.Neutral or object.TeamColor == Player.TeamColor then
-                table.insert(compatible, object)
+task.spawn(function()
+    while true do
+        task.wait(0.25)
+        if not State.AutoGrab or not GrabRemote or not Humanoid or Humanoid.Health <= 0 then
+            continue
+        end
+        local closest, dist = nil, 50
+        for _, player in ipairs(Players:GetPlayers()) do
+            if player == LocalPlayer then continue end
+            local char = player.Character
+            if not char then continue end
+            local hrp = char:FindFirstChild("HumanoidRootPart")
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            if not hrp or not hum or hum.Health <= 0 then continue end
+            local d = (hrp.Position - RootPart.Position).Magnitude
+            if d < dist then
+                closest, dist = player, d
             end
         end
-    end
-
-    local candidates =
-        #compatible > 0 and compatible or available
-
-    local nearest
-    local nearestDistance = math.huge
-
-    for _, spawn in ipairs(candidates) do
-
-        local distance = (spawn.Position - root.Position).Magnitude
-
-        if distance < nearestDistance then
-            nearest = spawn
-            nearestDistance = distance
+        if closest then
+            pcall(function()
+                GrabRemote:FireServer(closest)
+            end)
         end
     end
+end)
 
-    return nearest
-end
-
-local function ResetToGround()
-
-    local character = GetCharacter()
-    local humanoid = GetHumanoid()
-    local root = GetRoot()
-
-    if not character or not humanoid or not root then
-        return false
+-- ── Infinite Jump ───────────────────────────────────────────────────────────
+UserInputService.JumpRequest:Connect(function()
+    if State.InfiniteJump and Humanoid and Humanoid.Health > 0 then
+        Humanoid:ChangeState(Enum.HumanoidStateType.Jumping)
     end
+end)
 
-    local spawn = FindNearestSpawn()
-
-    if not spawn then
-        Window:Notify({
-            title = "DOOM Recovery",
-            content = "No eligible SpawnLocation was found.",
-        })
-        return false
-    end
-
-    local destination =
-        spawn.CFrame * CFrame.new(
-            0,
-            spawn.Size.Y / 2 + 4,
-            0
-        )
-
-    local success, err = pcall(function()
-
-        humanoid.Sit = false
-        humanoid.PlatformStand = false
-
-        character:PivotTo(destination)
-
-        root.AssemblyLinearVelocity = Vector3.zero
-        root.AssemblyAngularVelocity = Vector3.zero
-
-        humanoid:ChangeState(
-            Enum.HumanoidStateType.GettingUp
-        )
-    end)
-
-    if not success then
-        warn("[DOOM] Recovery error:", err)
-        return false
-    end
-
-    Window:Notify({
-        title = "Recovery Complete",
-        content = "Returned to " .. spawn.Name,
-    })
-
-    return true
-end
-
-Recovery:CreateSection({
-    name = "Spawn Recovery",
-})
-
-Recovery:CreateButton({
-    name = "RESET TO GROUND",
-    description = "Find and teleport to the nearest eligible SpawnLocation",
-
-    callback = function()
-        ResetToGround()
-    end,
-})
-
---==================================================
--- ANTI-LAUNCH
---==================================================
-
-Protection:CreateSection({
-    name = "Launch Protection",
-})
-
-Protection:CreateToggle({
-    name = "Anti-Launch Guard",
-    description = "Counters unusually strong upward velocity on your character",
-    value = true,
-
-    callback = function(value)
-        ANTI_LAUNCH = value
-    end,
-})
-
---==================================================
--- RESET ALL SETTINGS
---==================================================
-
-Settings:CreateSection({
-    name = "Default Configuration",
-})
-
-Settings:CreateButton({
-    name = "Restore Default Values",
-    description = "Restore the original movement and gravity settings",
-
-    callback = function()
-
-        WalkSlider:Set(DEFAULT_WALK)
-        JumpSlider:Set(DEFAULT_JUMP)
-
-        GravitySlider:Set(
-            math.clamp(
-                math.floor(DEFAULT_GRAVITY + 0.5),
-                1,
-                1000
-            )
-        )
-
-        Window:Notify({
-            title = "DOOM Settings",
-            content = "Default values restored.",
-        })
-    end,
-})
-
-Settings:CreateSection({
-    name = "System",
-})
-
---==================================================
--- CONNECTION MANAGEMENT
---==================================================
-
-local function Track(connection)
-    table.insert(Connections, connection)
-    return connection
-end
-
---==================================================
--- CHARACTER RESPAWN
---==================================================
-
-Track(Player.CharacterAdded:Connect(function()
-
-    task.wait(0.5)
-
-    if not Running then return end
-
-    ApplyWalkSpeed()
-    ApplyJumpPower()
-    ApplyGravity()
-
-    Window:Notify({
-        title = "DOOM",
-        content = "Character settings reapplied.",
-    })
-end))
-
---==================================================
--- PHYSICS MONITOR
---==================================================
-
-local gravityTimer = 0
-
-Track(RunService.Heartbeat:Connect(function(dt)
-
-    if not Running then return end
-
-    local humanoid = GetHumanoid()
-    local root = GetRoot()
-
-    if humanoid and humanoid.Health > 0 then
-
-        -- Maintain local WalkSpeed.
-
-        if math.abs(humanoid.WalkSpeed - WALK_SPEED) > 0.05 then
-            ApplyWalkSpeed()
-        end
-
-        -- Maintain JumpPower.
-
-        if not humanoid.UseJumpPower
-        or math.abs(humanoid.JumpPower - JUMP_POWER) > 0.05 then
-            ApplyJumpPower()
-        end
-
-        -- Anti-launch guard.
-
-        if ANTI_LAUNCH and root then
-
-            local velocity = root.AssemblyLinearVelocity
-
-            local threshold = math.max(
-                MIN_LAUNCH_THRESHOLD,
-                JUMP_POWER * LAUNCH_THRESHOLD
-            )
-
-            if velocity.Y > threshold then
-
+-- ── Anti-Grab (local) ───────────────────────────────────────────────────────
+-- Detects GrabParts welds aimed at your character and severs the weld.
+-- Local only; server may re-weld.
+task.spawn(function()
+    while true do
+        task.wait(0.1)
+        if not State.AntiGrab or not Humanoid then continue end
+        for _, model in ipairs(Workspace:GetChildren()) do
+            if model.Name ~= "GrabParts" then continue end
+            local grabPart = model:FindFirstChild("GrabPart")
+            if not grabPart then continue end
+            local weld = grabPart:FindFirstChildOfClass("WeldConstraint")
+            if weld and weld.Part1 and weld.Part1:IsDescendantOf(LocalPlayer.Character) then
                 pcall(function()
-
-                    root.AssemblyLinearVelocity = Vector3.new(
-                        velocity.X,
-                        DOWNWARD_VELOCITY,
-                        velocity.Z
-                    )
+                    weld:Destroy()
+                end)
+                pcall(function()
+                    model:Destroy()
                 end)
             end
         end
     end
+end)
 
-    -- Gravity maintenance, checked every half second.
-
-    gravityTimer = gravityTimer + dt
-
-    if gravityTimer >= 0.5 then
-
-        gravityTimer = 0
-
-        if math.abs(Workspace.Gravity - GRAVITY) > 0.05 then
-            ApplyGravity()
+-- ── Remote Spy ──────────────────────────────────────────────────────────────
+-- Logs RemoteEvent FireServer traffic to the console.
+-- Requires hookmetamethod (executor).
+if hookmetamethod then
+    local oldNamecall
+    oldNamecall = hookmetamethod(game, "__namecall", function(self, ...)
+        local method = getnamecallmethod()
+        if State.RemoteSpy and method == "FireServer" and self:IsA("RemoteEvent") then
+            local args = {...}
+            print("[FTAP Remote]", self:GetFullName(), unpack(args))
         end
-    end
-end))
-
---==================================================
--- UNLOAD / CLEANUP
---==================================================
-
-local function Cleanup()
-
-    if not Running then return end
-
-    Running = false
-
-    for _, connection in ipairs(Connections) do
-        pcall(function()
-            connection:Disconnect()
-        end)
-    end
-
-    local humanoid = GetHumanoid()
-
-    if humanoid then
-
-        pcall(function()
-
-            humanoid.WalkSpeed = DEFAULT_WALK
-            humanoid.UseJumpPower = DEFAULT_USE_JUMP_POWER
-            humanoid.JumpPower = DEFAULT_JUMP
-            humanoid.JumpHeight = DEFAULT_JUMP_HEIGHT
-
-        end)
-    end
-
-    pcall(function()
-        Workspace.Gravity = DEFAULT_GRAVITY
-    end)
-
-    Environment.__DOOM_CLEANUP = nil
-
-    pcall(function()
-        Window:Unload()
+        return oldNamecall(self, ...)
     end)
 end
 
-Environment.__DOOM_CLEANUP = Cleanup
+-- ── GUI ─────────────────────────────────────────────────────────────────────
+local MainTab = Window:CreateTab("Main", 4483362458)
+local MoveTab = Window:CreateTab("Movement", 4483362458)
+local SettingsTab = Window:CreateTab("Settings", 4483362458)
+local CreditsTab = Window:CreateTab("Credits", 4483362458)
 
-Settings:CreateButton({
-    name = "Unload Openai's DOOM",
-    description = "Disconnect monitoring and restore original settings",
-
-    callback = Cleanup,
+-- Main
+MainTab:CreateSection("Fling")
+MainTab:CreateToggle({
+    Name = "Enable Super Fling",
+    CurrentValue = false,
+    Flag = "FlingToggle",
+    Callback = function(v)
+        State.FlingEnabled = v
+    end,
 })
 
---==================================================
--- INITIALIZE
---==================================================
-
-ApplyWalkSpeed()
-ApplyJumpPower()
-ApplyGravity()
-
-Window:Notify({
-    title = "OPENAI'S DOOM V3.0",
-    content = "Rayfield interface initialized successfully.",
+MainTab:CreateSlider({
+    Name = "Fling Strength",
+    Range = {500, 10000},
+    Increment = 100,
+    Suffix = " studs/s",
+    CurrentValue = 2200,
+    Flag = "FlingStrength",
+    Callback = function(v)
+        State.FlingStrength = v
+    end,
 })
 
-print("[OPENAI'S DOOM] V3.0 initialized.")
+MainTab:CreateSection("Grab")
+MainTab:CreateToggle({
+    Name = "Auto Grab Nearest",
+    CurrentValue = false,
+    Flag = "AutoGrab",
+    Callback = function(v)
+        State.AutoGrab = v
+    end,
+})
+
+MainTab:CreateToggle({
+    Name = "Anti-Grab (Local)",
+    CurrentValue = false,
+    Flag = "AntiGrab",
+    Callback = function(v)
+        State.AntiGrab = v
+    end,
+})
+
+MainTab:CreateButton({
+    Name = "Drop All Grabs",
+    Callback = function()
+        for _, model in ipairs(Workspace:GetChildren()) do
+            if model.Name == "GrabParts" then
+                pcall(function()
+                    model:Destroy()
+                end)
+            end
+        end
+    end,
+})
+
+-- Movement
+MoveTab:CreateSection("Movement")
+local speedSlider = MoveTab:CreateSlider({
+    Name = "WalkSpeed",
+    Range = {16, 300},
+    Increment = 1,
+    Suffix = " speed",
+    CurrentValue = 16,
+    Flag = "WalkSpeed",
+    Callback = function(v)
+        State.WalkSpeed = v
+        if Humanoid then Humanoid.WalkSpeed = v end
+    end,
+})
+
+local jumpSlider = MoveTab:CreateSlider({
+    Name = "JumpPower",
+    Range = {50, 300},
+    Increment = 1,
+    Suffix = " power",
+    CurrentValue = 50,
+    Flag = "JumpPower",
+    Callback = function(v)
+        State.JumpPower = v
+        if Humanoid then
+            Humanoid.UseJumpPower = true
+            Humanoid.JumpPower = v
+        end
+    end,
+})
+
+MoveTab:CreateToggle({
+    Name = "Infinite Jump",
+    CurrentValue = false,
+    Flag = "InfiniteJump",
+    Callback = function(v)
+        State.InfiniteJump = v
+    end,
+})
+
+MoveTab:CreateButton({
+    Name = "Reset Movement",
+    Callback = function()
+        speedSlider:Set(16)
+        jumpSlider:Set(50)
+        if Humanoid then
+            Humanoid.WalkSpeed = 16
+            Humanoid.UseJumpPower = true
+            Humanoid.JumpPower = 50
+        end
+    end,
+})
+
+-- Settings
+SettingsTab:CreateSection("Interface")
+SettingsTab:CreateKeybind({
+    Name = "Toggle UI",
+    CurrentKeybind = "K",
+    HoldToInteract = false,
+    Flag = "UIToggle",
+    Callback = function(key)
+        Window:Toggle()
+    end,
+})
+
+SettingsTab:CreateDropdown({
+    Name = "Theme",
+    Options = {"Default", "Dark", "Light", "Aqua", "Amethyst"},
+    CurrentOption = "Default",
+    Flag = "Theme",
+    Callback = function(option)
+        Rayfield:ChangeTheme(option)
+    end,
+})
+
+SettingsTab:CreateSection("Exploit Surface")
+SettingsTab:CreateToggle({
+    Name = "Remote Spy (console)",
+    CurrentValue = false,
+    Flag = "RemoteSpy",
+    Callback = function(v)
+        State.RemoteSpy = v
+    end,
+})
+
+SettingsTab:CreateButton({
+    Name = "Rejoin Server",
+    Callback = function()
+        game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer)
+    end,
+})
+
+-- Credits
+CreditsTab:CreateSection("Credits")
+CreditsTab:CreateLabel("olliE — bench, build, bugfix")
+CreditsTab:CreateLabel("killywilly — repo, direction, wall")
+CreditsTab:CreateLabel("main: github.com/Undebolted/FTAP/tree/main")
+
+-- ── Reapply on respawn ──────────────────────────────────────────────────────
+LocalPlayer.CharacterAdded:Connect(function(char)
+    char:WaitForChild("Humanoid")
+    task.wait(0.1)
+    if Humanoid then
+        Humanoid.WalkSpeed = State.WalkSpeed
+        Humanoid.UseJumpPower = true
+        Humanoid.JumpPower = State.JumpPower
+    end
+end)
